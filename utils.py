@@ -214,7 +214,15 @@ def compute_coefficients(Y, n):
 
 
 def markovitz_portfolio(mu, sigma):
-    pass
+
+    n = len(mu)
+    x = cp.Variable(n)
+    rmin = 1.6/252
+    objective = cp.Minimize(cp.quad_form(x, sigma))
+    constraints = [mu @ x >= rmin,cp.sum(x) == 1,x >= 0]
+    problem = cp.Problem(objective, constraints)
+    problem.solve()
+    return np.array(x.value).flatten() # Redimensionning cause of dimension issue
 
 
 def markovitz_portfolio_probabilistic(mu, sigma):
