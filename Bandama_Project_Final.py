@@ -1,9 +1,6 @@
-import numpy as np
-import cvxpy as cp
 import time as time
 from utils import*
-import pandas as pd
-from scipy.optimize import minimize
+
 
 
 #Q1
@@ -61,14 +58,14 @@ for n, m in zip(ns, ms):
     x0 = np.zeros(n)
 
     start = time.time()
-    res = minimize(cost, x0, args=(A, b), method='SLSQP')
+    res = minimize(cost, x0, args=(A, b), method='SLSQP',bounds=[(0, 1)] * n)
     end = time.time()
 
     times_scipy.append(end - start)
     print(f"SLSQP : n={n}, m={m}, time={end-start:.4f}s")
 
-print(f"SLSQP solution = {res.x}")
-print (f"SLSQP optimal cost = {cost(res.x,A,b)}")
+print("SLSQP solution =", res.x)
+print (f"SLSQP optimal cost = ",cost(res.x,A,b))
 plt.plot(ns, times_scipy)
 plt.xlabel("n")
 plt.ylabel("Time(s)")
@@ -76,8 +73,6 @@ plt.title("SLSQP time function of n,m")
 plt.grid()
 plt.savefig("slsqp_times.pdf")
 plt.show()
-
-#This SLSQP solution is worse than the CVXPY one. That can be explained by the fact the first solver is specific to convex problem and our problem is convex.
 
 
 # # Q4 : See function definition in utils.py
@@ -100,7 +95,7 @@ print("Test expeted return :", s_te.loc['Return', 0])
 print("Test variance :", s_te.loc['Variance', 0])
 
 
-max_assets = 20
+max_assets = 10 # error when we exceed 15
 train_returns, train_vars = [], []
 test_returns, test_vars = [], []
 for i in range(2, max_assets + 1):
@@ -119,16 +114,108 @@ for i in range(2, max_assets + 1):
     test_returns.append(s_te_n.loc['Return', 0])
     test_vars.append(s_te_n.loc['Variance', 0])
 
-# Plot
-max_assets=20
-plt.figure(figsize=(10,6))
+# Plot returns 
 plt.plot(range(2, max_assets+1), train_returns, label="Train Expected return", marker='o')
-plt.plot(range(2, max_assets+1), train_vars, label="Train Variance", marker='o')
-plt.plot(range(2, max_assets+1), test_returns, label="Test Expected return", marker='x')
+plt.plot(range(2, max_assets+1), test_returns, label="Test Expected return", marker='o')
+plt.xlabel("Assets number")
+plt.ylabel("Return")
+plt.grid()
+plt.savefig("Returns.pdf")
+plt.show()
+
+#Plot Variances
+plt.plot(range(2, max_assets+1), train_vars, label="Train Variance", marker='x')
 plt.plot(range(2, max_assets+1), test_vars, label="Test Variance", marker='x')
 plt.xlabel("Assets number")
-plt.ylabel("%")
-plt.title("Expected return and variance evolution function of assets number")
-plt.legend()
-plt.grid(True)
+plt.ylabel("Variance")
+plt.grid()
+plt.savefig("Variance.pdf")
 plt.show()
+
+# Q6 : See in report
+
+# Q7
+np.random.seed(1)
+n = 20
+m = 30
+A = np.random.randn(m, n)
+b = np.random.randn(m)
+x0 = np.ones(n)
+x_sqp, history = sqp_solve(A, b, x0) # definition in utils.py
+
+#plot
+plt.plot(history)
+plt.xlabel("Iteration")
+plt.ylabel("Residual Norm")
+plt.grid()
+plt.savefig("sqp_solver.pdf")
+plt.show()
+
+print("SQP solution:", x_sqp)
+print("Norm squared:", np.linalg.norm(x_sqp)**2)
+
+# Q8
+start = time.time()
+x_sqp, history = sqp_solve(A, b, x0)
+time_sqp = time.time() - start
+
+start = time.time()
+res = minimize(cost,x0,args=(A, b),method="SLSQP",bounds=[(0, 1)] * n,constraints=[{"type": "ineq","fun": lambda x: np.dot(x, x) - 0.5}])
+time_slsqp = time.time() - start
+
+print("SQP objective:", cost(x_sqp, A, b))
+print("SLSQP objective:", res.fun)
+
+print("SQP time:",time_sqp,"s")
+print("SLSQP time:",time_slsqp,"s")
+
+print("SQP iterations:", len(history))
+print("SLSQP iterations:", res.nit)
+
+#Q9
+D2, L2, S4 = compute_coefficients(Ytrain, 3)
+S2 = D2.T @ D2 @ L2
+
+start = time.time()
+x0_portfolio = np.array(x).flatten()
+
+x_scp, values = kurtosis_scp_solve(L2, S2, S4, mu, Ytrain, x0_portfolio)
+
+time_scp = time.time() - start
+
+print("SCP portfolio:", x_scp)
+print("SCP return:", mu @ x_scp)
+print("SCP objective:", values[-1] )
+print("SCP time:", time_scp)
+print("SCP iterations:", len(values))
+
+
+plt.figure()
+plt.plot(values, marker="o")
+plt.xlabel("Iteration")
+plt.ylabel("Objective")
+plt.title("Kurtosis SCP convergence")
+plt.grid()
+plt.savefig("kurtosis_scp_convergencge.pdf")
+plt.show()
+
+
+# Q10
+
+start = time.time()
+
+x_slsqp, res_slsqp = kurtosis_solve(L2, S2, S4, mu, Ytrain)
+time_slsqp = time.time() - start
+
+print("SLSQP portfolio:", x_slsqp)
+print("SLSQP return:", mu @ x_slsqp)
+print("SLSQP objective:", res_slsqp.fun)
+print("SLSQP time:", time_slsqp)
+print("SLSQP iterations:", res_slsqp.nit)
+
+
+print("\nCOMPARISON")
+print("SCP objective:", values[-1])
+print("SLSQP objective:", res_slsqp.fun)
+print("SCP time:", time_scp)
+print("SLSQP time:", time_slsqp)

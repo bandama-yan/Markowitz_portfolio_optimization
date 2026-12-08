@@ -3,7 +3,8 @@ import pandas as pd
 import yfinance as yf
 import cvxpy as cp
 import matplotlib.pyplot as plt
-
+from scipy.optimize import minimize
+from scipy.linalg import sqrtm
 
 def download_finance_data(n_assets=10):
 
@@ -32,7 +33,7 @@ def download_finance_data(n_assets=10):
     # Compute the monthly returns:
     for ast in assets[:n_assets]:
         qq = training_data[ast]['Close']
-        Y[ast] = [100*(qq[ii]- qq[ii-1])/qq[ii-1] for ii in range(1,len(qq))]
+        Y[ast] = [100*(qq.iloc[ii]- qq.iloc[ii-1])/qq.iloc[ii-1] for ii in range(1,len(qq))]
 
     training_df = pd.DataFrame(data=Y)
 
@@ -40,7 +41,7 @@ def download_finance_data(n_assets=10):
     # Compute the monthly returns:
     for ast in assets[:n_assets]:
         qq = testing_data[ast]['Close']
-        Y[ast] = [100 * (qq[ii] - qq[ii - 1]) / qq[ii - 1] for ii in range(1, len(qq))]
+        Y[ast] = [100 * (qq.iloc[ii] - qq.iloc[ii - 1]) / qq.iloc[ii - 1] for ii in range(1, len(qq))]
 
     testing_df = pd.DataFrame(data=Y)
 
@@ -57,12 +58,12 @@ def compute_metrics(x, training_df, testing_df):
     # Calculating Annualized Portfolio Stats
 
     var0 = x * (training_df.cov() @ x)
-    var0 = var0.sum().to_frame().T
+    var0 = pd.DataFrame([var0.sum()])
     std0 = np.sqrt(var0* 252)
     ret0 = training_df.mean().to_frame().T @ x * 252
 
     var = x * (testing_df.cov() @ x)
-    var = var.sum().to_frame().T
+    var = pd.DataFrame([var.sum()])
     std = np.sqrt(var* 252)
     ret = testing_df.mean().to_frame().T @ x * 252
 
@@ -214,15 +215,13 @@ def compute_coefficients(Y, n):
 
 
 def markovitz_portfolio(mu, sigma):
-
-    n = len(mu)
-    x = cp.Variable(n)
+    x = cp.Variable(len(mu))
     rmin = 1.6/252
     objective = cp.Minimize(cp.quad_form(x, sigma))
     constraints = [mu @ x >= rmin,cp.sum(x) == 1,x >= 0]
     problem = cp.Problem(objective, constraints)
     problem.solve()
-    return np.array(x.value).flatten() # Redimensionning cause of dimension issue
+    return np.array(x.value).flatten() 
 
 
 def markovitz_portfolio_probabilistic(mu, sigma):
@@ -230,13 +229,87 @@ def markovitz_portfolio_probabilistic(mu, sigma):
 
 
 def kurtosis_solve(L2, S2, S4, mu, Y):
+    n = len(mu)
+    rmin = 1.6 / 252
 
-    pass
+    M = S2 @ S4 @ S2.T
+    M = 0.5 * (M + M.T)
+
+    def objective(x):
+        X = np.outer(x, x)
+        z = L2 @ X.reshape(-1)
+        return np.sqrt(max(0, z @ M @ z))
+
+    constraints = [
+        {"type": "eq", "fun": lambda x: np.sum(x) - 1},
+        {"type": "ineq", "fun": lambda x: mu @ x - rmin}
+    ]
+
+    x0 = np.ones(n) / n
+
+    res = minimize(
+        objective,
+        x0,
+        method="SLSQP",
+        bounds=[(0, None)] * n,
+        constraints=constraints,
+        options={"maxiter": 500, "ftol": 1e-9}
+    )
+
+    return res.x, res
 
 
-def kurtosis_scp_solve(L2, S2, S4, mu, Y, xk):
+def kurtosis_scp_solve(L2, S2, S4, mu, Y, xk,max_iter=100):
+    n = len(mu)
+    rmin = 1.6 / 252
+    Sigma_4_sqrt =sqrtm(S2 @ S4 @ S2.T)
+    xk = np.array(xk).flatten()
+    Xk = np.outer(xk, xk)
+    zk = L2 @ Xk.reshape(-1)
 
-    pass
+    values = []
+
+    for k in range(max_iter):
+        dx = cp.Variable(n)
+        dX = cp.Variable((n, n))
+        dz = cp.Variable(n * (n + 1) // 2)
+        dg = cp.Variable(1)
+        dx_col = cp.reshape(dx, (n, 1))
+        dx_row = cp.reshape(dx, (1, n))
+        gk = np.linalg.norm(Sigma_4_sqrt @ zk)
+        objective = cp.Minimize(gk + dg)
+        constraints = [Xk + dX == np.outer(xk, xk)+ xk.reshape(n, 1) @ dx_row+ dx_col @ xk.reshape(1, n),zk + dz == L2 @ cp.vec(Xk + dX),cp.SOC(gk + dg, Sigma_4_sqrt @ (zk + dz)),cp.sum(xk + dx) == 1,xk + dx >= 0,mu @ (xk + dx) >= rmin,Xk + dX >> 0]
+        problem = cp.Problem(objective, constraints)
+        problem.solve()
+        dx_value = np.array(dx.value).flatten()
+        dX_value = np.array(dX.value)
+        dz_value = np.array(dz.value).flatten()
+        xk = xk + dx_value
+        Xk = Xk + dX_value
+        zk = zk + dz_value
+        g_value = np.linalg.norm(Sigma_4_sqrt @ zk)
+        values.append(g_value)
+
+    return xk,values
+
+
+# Q7 SQP solver
+def sqp_solve(A, b, x0, max_iter=100):
+    xk = np.array(x0).flatten()
+    n = len(xk)
+    values = []
+    for k in range(max_iter):
+        dx = cp.Variable(n)
+        objective = cp.Minimize(0.5 * cp.sum_squares(A @ (xk + dx) - b))
+        constraints = [xk + dx >= 0,xk + dx <= 1,cp.sum_squares(xk) + 2 * xk @ dx >= 0.5]
+        problem = cp.Problem(objective, constraints)
+        problem.solve()
+        dx_value = np.array(dx.value).flatten()
+        values.append(np.linalg.norm(A @ (xk + dx_value) - b))
+        xk = xk + dx_value
+
+    return xk, values
+
 
 if __name__ == '__main__':
     import scipy.stats as ss
